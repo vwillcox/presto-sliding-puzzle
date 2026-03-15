@@ -2,26 +2,40 @@
 # Features: 9 colour themes, theme picker, name entry, persistent high scores
 
 import sys, random, time, json, gc
+import machine
+machine.freq(270000000)   # overclock RP2350 from 150MHz to 270MHz for faster rendering
 from presto import Presto
 
 # ── Hardware init ─────────────────────────────────────────────────────────────
 presto  = Presto(full_res=True, ambient_light=True)
 display = presto.display
 touch   = presto.touch
-display.set_font("bitmap8")   # cleaner 8x8 font vs default 6x8
+display.set_font("bitmap8")   # fallback for error screen and non-vector text
+try:
+    from picovector import PicoVector, ANTIALIAS_FAST
+    vector = PicoVector(display)
+    vector.set_antialiasing(ANTIALIAS_FAST)
+    vector.set_font("Roboto-Medium.af", 54)
+    _USE_VECTOR = True
+except Exception as _ve:
+    print("Vector init failed:", _ve)
+    _USE_VECTOR = False
+    vector = None
 
 # ── Crash-to-screen helper (call before any other drawing) ───────────────────
 def show_error(err):
+    msg = str(err)
+    print("CRASH:", msg)
     try:
-        ep = display.create_pen(200, 0, 0)
+        ep = display.create_pen(180, 0, 0)
         wp = display.create_pen(255, 255, 255)
         display.set_pen(ep); display.clear()
         display.set_pen(wp)
+        display.set_font("bitmap8")
         display.text("ERROR:", 10, 10, 480, 3)
-        lines = str(err).split("\n")
         y = 50
-        for line in lines[:12]:
-            display.text(line[:50], 10, y, 480, 2)
+        for line in msg.split("\n")[:14]:
+            display.text(line[:52], 10, y, 480, 2)
             y += 20
         presto.update()
     except:
@@ -47,7 +61,8 @@ try:
     S_ENTER_NAME = 1
     S_HIGHSCORES = 2
     S_THEME_PICK = 3
-    S_AUTOSOLVE  = 4   # hidden: long-press move counter to activate
+    S_AUTOSOLVE  = 4
+    S_CONFIRM_RESET = 5   # confirmation dialog before wiping scores
 
     # ── Pens ──────────────────────────────────────────────────────────────────
     def p(r, g, b): return display.create_pen(r, g, b)
@@ -170,19 +185,69 @@ try:
         solution = list(reversed(forward))
         return solution
 
-    # ── Text helpers ──────────────────────────────────────────────────────────
-    # Use measure_text for accurate pixel width — far more reliable than
-    # manual maths, and correctly handles bitmap8's variable spacing.
-    def tw(t, sc):  return display.measure_text(t, sc)
-    def th(sc):     return 8 * sc   # bitmap8 is 8px tall at scale 1
-    def cx(t, sc):  return (W - tw(t, sc)) // 2
+    # ── Text helpers ─────────────────────────────────────────────────────────
+    # Uses PicoVector/Roboto-Medium when available, bitmap8 as fallback.
+    # sc values map to font sizes in points (vector) or bitmap scale (fallback):
+    #   sc=1->14pt  sc=2->20pt  sc=3->28pt  sc=4->38pt  sc=5->48pt  sc=6->60pt
+    SC_TO_PT = {1: 14, 2: 20, 3: 28, 4: 38, 5: 48, 6: 60}
+
+    def _set_size(sc):
+        if _USE_VECTOR:
+            vector.set_font("Roboto-Medium.af", SC_TO_PT.get(sc, sc * 10))
+
+    def tw(t, sc):
+        if _USE_VECTOR:
+            _set_size(sc)
+            x, y, w, h = vector.measure_text(t, SC_TO_PT.get(sc, sc * 10))
+            return int(w)
+        return display.measure_text(t, sc)
+
+    def th(sc):
+        if _USE_VECTOR:
+            _set_size(sc)
+            x, y, w, h = vector.measure_text("A", SC_TO_PT.get(sc, sc * 10))
+            return int(h)
+        return 8 * sc
+
+    def cx(t, sc): return (W - tw(t, sc)) // 2
 
     def txt(t, x, y, sc, col):
+        """Vector text — used only for tile numbers where Roboto looks best."""
+        display.set_pen(col)
+        if _USE_VECTOR:
+            _set_size(sc)
+            _, _, _, h = vector.measure_text(t, SC_TO_PT.get(sc, sc * 10))
+            vector.text(t, x, y + int(h))
+        else:
+            display.text(t, x, y, W, sc)
+
+    def btxt(t, x, y, sc, col):
+        """Fast bitmap8 text — used for all UI screens (keyboard, scores, HUD)."""
         display.set_pen(col)
         display.text(t, x, y, W, sc)
 
+    def btxt_c(t, y, sc, col):
+        """Centred bitmap8 text."""
+        w = display.measure_text(t, sc)
+        btxt(t, (W - w) // 2, y, sc, col)
+
     def txt_c(t, y, sc, col):
         txt(t, cx(t, sc), y, sc, col)
+
+    # ── Tile text position cache ──────────────────────────────────────────────
+    # Pre-compute label x/y for every possible tile value (1-15) at boot.
+    # This avoids calling measure_text on every draw, which is the main
+    # source of per-move latency with the vector renderer.
+    _tile_txt_cache = {}   # val -> (lbl, tx, ty, sc)
+
+    def build_tile_cache():
+        _tile_txt_cache.clear()
+        for val in range(1, GRID * GRID):
+            sc  = 5 if val < 10 else 4
+            lbl = str(val)
+            lx  = TILE_W // 2 - tw(lbl, sc) // 2
+            ly  = TILE_H // 2 - th(sc) // 2
+            _tile_txt_cache[val] = (lbl, lx, ly, sc)
 
     # ── Drawing ───────────────────────────────────────────────────────────────
     def draw_tile(pos, val, won=False):
@@ -197,14 +262,19 @@ try:
         display.set_pen(bd)
         display.rectangle(x+PAD, y+PAD, TILE_W-PAD*2, TILE_H-PAD*2)
         display.set_pen(hi)
-        display.rectangle(x+PAD,            y+PAD,            TILE_W-PAD*2, 5)
-        display.rectangle(x+PAD,            y+PAD,            5,            TILE_H-PAD*2)
+        display.rectangle(x+PAD,          y+PAD,          TILE_W-PAD*2, 5)
+        display.rectangle(x+PAD,          y+PAD,          5,            TILE_H-PAD*2)
         display.set_pen(sh)
-        display.rectangle(x+PAD,            y+TILE_H-PAD-5,   TILE_W-PAD*2, 5)
-        display.rectangle(x+TILE_W-PAD-5,   y+PAD,            5,            TILE_H-PAD*2)
-        sc = 5 if val < 10 else 4
-        lbl = str(val)
-        txt(lbl, x + TILE_W//2 - tw(lbl,sc)//2, y + TILE_H//2 - th(sc)//2, sc, WHITE)
+        display.rectangle(x+PAD,          y+TILE_H-PAD-5, TILE_W-PAD*2, 5)
+        display.rectangle(x+TILE_W-PAD-5, y+PAD,          5,            TILE_H-PAD*2)
+        if val in _tile_txt_cache:
+            lbl, lx, ly, sc = _tile_txt_cache[val]
+        else:
+            sc  = 5 if val < 10 else 4
+            lbl = str(val)
+            lx  = TILE_W // 2 - tw(lbl, sc) // 2
+            ly  = TILE_H // 2 - th(sc) // 2
+        txt(lbl, x + lx, y + ly, sc, WHITE)
 
     def draw_board(board, won=False):
         display.set_pen(T["bg"])
@@ -215,10 +285,16 @@ try:
         display.rectangle(0, GAME_H, W, HUD_H)
         presto.update()
 
+    def draw_two_tiles(board, pos_a, pos_b):
+        """Redraw only two tile positions and update — used after each move."""
+        draw_tile(pos_a, board[pos_a])
+        draw_tile(pos_b, board[pos_b])
+        presto.update()
+
     def draw_hud(moves, scores):
         display.set_pen(T["hud"])
         display.rectangle(0, GAME_H, W, HUD_H)
-        txt("MOVES: {}".format(moves), 10, GAME_H + 8, 2, T["dim"])
+        btxt("MOVES: {}".format(moves), 10, GAME_H + 8, 2, T["dim"])
         sw = 20; sx = (W - sw) // 2; sy = GAME_H + (HUD_H - sw) // 2
         display.set_pen(T["tile"])
         display.rectangle(sx, sy, sw, sw)
@@ -230,14 +306,17 @@ try:
         display.rectangle(sx+sw-2, sy,      2,  sw)
         if scores:
             lbl = "BEST: {}".format(scores[0]["m"])
-            txt(lbl, W - tw(lbl, 2) - 10, GAME_H + 8, 2, GOLD)
+            btxt(lbl, W - display.measure_text(lbl, 2) - 10, GAME_H + 8, 2, GOLD)
         else:
-            txt("BEST: --", W - tw("BEST: --", 2) - 10, GAME_H + 8, 2, T["dim"])
+            btxt("BEST: --", W - display.measure_text("BEST: --", 2) - 10, GAME_H + 8, 2, T["dim"])
         presto.update()
 
     def hud_swatch_hit(tx, ty):
         sw = 20; sx = (W - sw) // 2; sy = GAME_H + (HUD_H - sw) // 2
         return sx - 14 <= tx <= sx + sw + 14 and GAME_H <= ty <= H
+
+    def hud_best_hit(tx, ty):
+        return tx >= 280 and GAME_H <= ty <= H
 
     # ── Theme picker (3x3 grid) ───────────────────────────────────────────────
     TC = 3; TR = 3
@@ -262,7 +341,7 @@ try:
             display.rectangle(bx, by+bh-4, bw, 4)
             display.rectangle(bx+bw-4, by, 4, bh)
             lbl = th_["name"]; sc = 2
-            txt(lbl, x + SW_W//2 - tw(lbl,sc)//2, by + bh + 8, sc, WHITE)
+            btxt(lbl, x + SW_W//2 - display.measure_text(lbl, sc)//2, by + bh + 8, sc, WHITE)
             if i == cur_idx:
                 display.set_pen(WHITE)
                 display.rectangle(x,        y,        SW_W, 4)
@@ -302,12 +381,14 @@ try:
         display.set_pen(sh   or KEY_SH)
         display.rectangle(x, y+h-3, w, 3); display.rectangle(x+w-3, y, 3, h)
         sc = 2
-        txt(label, x + w//2 - tw(label,sc)//2, y + h//2 - th(sc)//2, sc, WHITE)
+        lw = display.measure_text(label, sc)
+        lh = 8 * sc
+        btxt(label, x + w//2 - lw//2, y + h//2 - lh//2, sc, WHITE)
 
     def draw_name_entry(name):
         display.set_pen(T["bg"]); display.clear()
-        txt_c("YOU WON!", 12, 4, WIN_C)
-        txt_c("ENTER YOUR NAME", 60, 2, T["dim"])
+        btxt_c("YOU WON!", 12, 4, WIN_C)
+        btxt_c("ENTER YOUR NAME", 60, 2, T["dim"])
         display.set_pen(DARK); display.rectangle(40, 92, 400, 62)
         display.set_pen(KEY_HI)
         display.rectangle(40, 92, 400, 3);  display.rectangle(40, 92, 3, 62)
@@ -315,14 +396,16 @@ try:
         cursor = "_" if len(name) < MAX_NAME else ""
         sc = 4; lbl = name + cursor
         if lbl:
-            txt(lbl, cx(lbl, sc), 92 + (62 - th(sc)) // 2, sc, WHITE)
+            lw = display.measure_text(lbl, sc)
+            lh = 8 * sc
+            btxt(lbl, (W - lw) // 2, 92 + (62 - lh) // 2, sc, WHITE)
         for ri, row in enumerate(KB_ROWS):
             for ci, ch in enumerate(row):
                 draw_key_box(*key_rect(ri, ci), ch)
         dr, or_ = action_rects()
         draw_key_box(*dr, "<- DEL")
         draw_key_box(*or_, "DONE", body=T["tile"], hi=T["tile_hi"], sh=T["tile_sh"])
-        txt_c("MAX 8 CHARS", 464, 1, KEY_SH)
+        btxt_c("MAX 8 CHARS", 464, 1, KEY_SH)
         presto.update()
 
     def hit_key(tx, ty):
@@ -343,11 +426,18 @@ try:
 
     def draw_highscores(scores, new_moves=None):
         display.set_pen(T["bg"]); display.clear()
-        txt_c("HIGH SCORES", 14, 4, WIN_C)
+        btxt_c("HIGH SCORES", 14, 4, WIN_C)
+        # Small RESET button top-right
+        display.set_pen(KEY_C); display.rectangle(360, 16, 108, 30)
+        display.set_pen(KEY_HI)
+        display.rectangle(360, 16, 108, 2); display.rectangle(360, 16, 2, 30)
+        display.set_pen(KEY_SH)
+        display.rectangle(360, 44, 108, 2); display.rectangle(466, 16, 2, 30)
+        btxt("RESET", 376, 23, 2, T["dim"])
         display.set_pen(KEY_C); display.rectangle(0, 62, W, 2)
-        txt("RK", 14, 70, 2, T["dim"])
-        txt("NAME", 70, 70, 2, T["dim"])
-        txt("MOVES", 340, 70, 2, T["dim"])
+        btxt("RK",    14,  70, 2, T["dim"])
+        btxt("NAME",  70,  70, 2, T["dim"])
+        btxt("MOVES", 340, 70, 2, T["dim"])
         display.set_pen(KEY_C); display.rectangle(0, 92, W, 2)
         if scores:
             RH = 36
@@ -357,19 +447,37 @@ try:
                     display.set_pen(NEW_ROW_C)
                     display.rectangle(0, y-1, W, RH-2)
                 mc = MEDALS[i] if i < 3 else T["dim"]
-                txt(str(i+1), 14,  y+8, 2, mc)
-                txt(s["n"],   70,  y+8, 2, WHITE)
-                txt(str(s["m"]), 340, y+8, 2, mc if i < 3 else WHITE)
+                btxt(str(i+1),    14,  y+8, 2, mc)
+                btxt(s["n"],      70,  y+8, 2, WHITE)
+                btxt(str(s["m"]), 340, y+8, 2, mc if i < 3 else WHITE)
                 if i < len(scores) - 1:
                     display.set_pen(KEY_C); display.rectangle(0, y+RH-3, W, 1)
         else:
-            txt_c("NO SCORES YET", 200, 3, T["dim"])
+            btxt_c("NO SCORES YET", 200, 3, T["dim"])
         draw_key_box(80, 428, 320, 46, "PLAY AGAIN",
                      body=T["tile"], hi=T["tile_hi"], sh=T["tile_sh"])
         presto.update()
 
     def in_play_again(tx, ty):
         return 80 <= tx < 400 and 428 <= ty < 474
+
+    def in_reset_btn(tx, ty):
+        return 360 <= tx < 468 and 16 <= ty < 46
+
+    def draw_confirm_reset():
+        display.set_pen(T["bg"]); display.clear()
+        btxt_c("RESET SCORES?", 140, 3, WHITE)
+        btxt_c("THIS CANNOT BE UNDONE", 186, 2, T["dim"])
+        # YES button — red
+        RST_C  = p(180, 20, 20)
+        RST_HI = p(220, 60, 60)
+        RST_SH = p(120, 10, 10)
+        draw_key_box( 40, 260, 160, 60, "YES", body=RST_C, hi=RST_HI, sh=RST_SH)
+        draw_key_box(280, 260, 160, 60, "NO",  body=KEY_C, hi=KEY_HI,  sh=KEY_SH)
+        presto.update()
+
+    def in_confirm_yes(tx, ty): return  40 <= tx < 200 and 260 <= ty < 320
+    def in_confirm_no(tx, ty):  return 280 <= tx < 440 and 260 <= ty < 320
 
     # ── Solver ────────────────────────────────────────────────────────────────
     # Hidden feature: long-press the MOVES label in the HUD (hold ~1.5 s)
@@ -391,7 +499,7 @@ try:
         display.set_pen(KEY_HI)
         display.rectangle(0, GAME_H // 2 - 28, W, 2)
         display.rectangle(0, GAME_H // 2 + 26, W, 2)
-        txt_c(label, GAME_H // 2 - 12, 3, WHITE)
+        btxt_c(label, GAME_H // 2 - 12, 3, WHITE)
         presto.update()
 
     def hud_moves_hit(tx, ty):
@@ -416,6 +524,7 @@ try:
     LONG_PRESS_MS   = 1500
 
     gc.collect()
+    build_tile_cache()
     draw_board(board)
     draw_hud(moves, scores)
 
@@ -446,20 +555,24 @@ try:
                     draw_board(board)
                     draw_hud(moves, scores)
                 else:
-                    # Play back each move with a short pause
+                    # Play back each move — only redraw the two changed tiles
+                    prev_board = board[:]
                     for step in solution:
+                        # Find which two positions changed between steps
+                        emp = step.index(0)
+                        moved = prev_board.index(0)
                         board = step
                         moves += 1
-                        draw_board(board)
-                        # Show move counter updating in HUD
+                        draw_two_tiles(board, emp, moved)
                         display.set_pen(T["hud"])
                         display.rectangle(0, GAME_H, W, HUD_H)
-                        txt("MOVES: {}".format(moves), 10, GAME_H + 8, 2, T["dim"])
+                        btxt("MOVES: {}".format(moves), 10, GAME_H + 8, 2, T["dim"])
                         lbl = "BEST: {}".format(scores[0]["m"]) if scores else "BEST: --"
-                        txt(lbl, W - tw(lbl, 2) - 10, GAME_H + 8, 2,
+                        btxt(lbl, W - display.measure_text(lbl, 2) - 10, GAME_H + 8, 2,
                             GOLD if scores else T["dim"])
                         presto.update()
-                        time.sleep_ms(220)
+                        prev_board = step
+                        time.sleep_ms(120)
                     # Finished — treat as a win
                     last_moves = moves
                     draw_board(board, won=True)
@@ -476,7 +589,10 @@ try:
 
             if state == S_PLAYING:
                 if ty >= GAME_H:
-                    if hud_swatch_hit(tx, ty):
+                    if hud_best_hit(tx, ty):
+                        state = S_HIGHSCORES
+                        draw_highscores(scores)
+                    elif hud_swatch_hit(tx, ty):
                         state = S_THEME_PICK
                         draw_theme_picker(theme_idx)
                 else:
@@ -495,7 +611,7 @@ try:
                             state = S_ENTER_NAME
                             draw_name_entry(name)
                         else:
-                            draw_board(board)
+                            draw_two_tiles(board, emp, tap)
                             draw_hud(moves, scores)
 
             elif state == S_THEME_PICK:
@@ -503,6 +619,7 @@ try:
                 T = THEMES[theme_idx]
                 settings["theme"] = theme_idx
                 save_settings(settings)
+                build_tile_cache()
                 state = S_PLAYING
                 draw_board(board)
                 draw_hud(moves, scores)
@@ -527,11 +644,23 @@ try:
                     moves  = 0; state = S_PLAYING
                     draw_board(board)
                     draw_hud(moves, scores)
+                elif in_reset_btn(tx, ty):
+                    state = S_CONFIRM_RESET
+                    draw_confirm_reset()
+
+            elif state == S_CONFIRM_RESET:
+                if in_confirm_yes(tx, ty):
+                    scores = []
+                    save_scores(scores)
+                    state = S_HIGHSCORES
+                    draw_highscores(scores)
+                elif in_confirm_no(tx, ty):
+                    state = S_HIGHSCORES
+                    draw_highscores(scores)
 
         prev_down = down
         time.sleep_ms(20)
 
 except Exception as e:
-    buf = []
-    sys.print_exception(e, type('S', (), {'write': lambda self, s: buf.append(s)})())
-    show_error("".join(buf) or str(e))
+    print("EXCEPTION:", e)
+    show_error(e)
