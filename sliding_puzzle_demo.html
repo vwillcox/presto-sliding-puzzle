@@ -32,8 +32,8 @@ body{background:#080810;display:flex;align-items:center;justify-content:center;
 .view.hidden{display:none!important;}
 
 /* ── Game ───────────────────────────────────────────────────────────────────── */
-.grid{display:grid;grid-template-columns:repeat(4,1fr);flex:1;}
-.cell{position:relative;aspect-ratio:1;background:var(--grid-bg);transition:background .3s;}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);flex:1;}
+.cell{position:relative;background:var(--grid-bg);transition:background .3s;}
 .tile{position:absolute;inset:6px;border-radius:6px;display:flex;align-items:center;
   justify-content:center;font-family:'Rubik',sans-serif;font-weight:900;font-size:34px;
   color:var(--white);cursor:pointer;user-select:none;background:var(--tile);
