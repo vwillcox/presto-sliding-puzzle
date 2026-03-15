@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sliding Puzzle — Pimoroni Presto</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Rubik:wght@700;900&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg:#0d0d14; --grid-bg:#0a0a12;
+  --tile:#2563eb; --tile-hi:#60a5fa; --tile-sh:#1d4ed8;
+  --hud:#0f0f19; --dim:#6482c8;
+  --win:#22c55e; --win-hi:#4ade80; --win-sh:#15803d;
+  --white:#ffffff; --dark:#14141e;
+  --key:#1e293b; --key-hi:#334155; --key-sh:#0f172a;
+  --gold:#eab308; --silver:#cbd5e1; --bronze:#b47840;
+  --new-row:rgba(34,197,94,0.13);
+  --device:#1a1a2e;
+}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box;}
+body{background:#080810;display:flex;align-items:center;justify-content:center;
+  min-height:100vh;font-family:'Space Mono',monospace;}
+.scene{display:flex;flex-direction:column;align-items:center;gap:24px;}
+.top-label{font-size:11px;letter-spacing:.3em;color:#334155;text-transform:uppercase;}
+.device{background:var(--device);border-radius:22px;padding:18px;
+  box-shadow:0 0 0 1px rgba(255,255,255,.06),0 40px 100px rgba(0,0,0,.85),
+  inset 0 1px 0 rgba(255,255,255,.08);transition:background .4s;}
+.screen{width:480px;height:480px;background:var(--grid-bg);border-radius:8px;
+  overflow:hidden;position:relative;box-shadow:inset 0 0 60px rgba(0,0,0,.6);
+  transition:background .3s;}
+.view{width:100%;height:100%;display:flex;flex-direction:column;}
+.view.hidden{display:none!important;}
+
+/* ── Game ───────────────────────────────────────────────────────────────────── */
+.grid{display:grid;grid-template-columns:repeat(4,1fr);flex:1;}
+.cell{position:relative;aspect-ratio:1;background:var(--grid-bg);transition:background .3s;}
+.tile{position:absolute;inset:6px;border-radius:6px;display:flex;align-items:center;
+  justify-content:center;font-family:'Rubik',sans-serif;font-weight:900;font-size:34px;
+  color:var(--white);cursor:pointer;user-select:none;background:var(--tile);
+  box-shadow:inset 0 3px 0 var(--tile-hi),inset 0 -4px 0 var(--tile-sh),0 4px 12px rgba(0,0,0,.5);
+  transition:transform .08s ease,background .3s;}
+.tile:hover{transform:scale(1.04);}
+.tile:active{transform:scale(.96);}
+.tile.empty{background:transparent;box-shadow:none;cursor:default;pointer-events:none;}
+.tile.won{background:var(--win)!important;
+  box-shadow:inset 0 3px 0 var(--win-hi),inset 0 -4px 0 var(--win-sh),0 4px 16px rgba(34,197,94,.4)!important;}
+.tile.pop{animation:pop .13s ease-out;}
+@keyframes pop{0%{transform:scale(.9)}60%{transform:scale(1.06)}100%{transform:scale(1)}}
+.hud{height:32px;background:var(--hud);display:flex;align-items:center;
+  justify-content:space-between;padding:0 12px;flex-shrink:0;transition:background .3s;}
+.hud-moves{font-size:12px;color:var(--dim);letter-spacing:.1em;cursor:pointer;
+  padding:3px 8px;border-radius:4px;transition:background .15s,color .3s;user-select:none;}
+.hud-moves:hover{background:rgba(255,255,255,.08);}
+.hud-best{font-size:12px;color:var(--gold);letter-spacing:.1em;}
+.swatch-btn{display:flex;align-items:center;gap:7px;padding:0 12px;height:22px;
+  border:1px solid rgba(255,255,255,.18);border-radius:11px;
+  background:rgba(255,255,255,.06);cursor:pointer;font-family:'Space Mono',monospace;
+  font-size:10px;font-weight:700;color:rgba(255,255,255,.7);letter-spacing:.15em;
+  text-transform:uppercase;transition:background .2s,border-color .2s,transform .1s;flex-shrink:0;}
+.swatch-btn:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.35);transform:scale(1.04);}
+.swatch-btn:active{transform:scale(.96);}
+.swatch-dot{width:10px;height:10px;border-radius:50%;background:var(--tile);flex-shrink:0;transition:background .3s;}
+/* Autosolve overlay */
+.solve-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(0,0,0,.55);pointer-events:none;opacity:0;transition:opacity .25s;}
+.solve-overlay.show{opacity:1;}
+.solve-banner{background:#1e293b;border-top:2px solid #334155;border-bottom:2px solid #334155;
+  width:100%;padding:14px 0;text-align:center;font-family:'Rubik',sans-serif;font-weight:900;
+  font-size:22px;color:#fff;letter-spacing:.08em;}
+
+/* ── Theme picker 3×3 ───────────────────────────────────────────────────────── */
+#theme-view{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);}
+.theme-cell{position:relative;cursor:pointer;overflow:hidden;border:1px solid #000;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;}
+.theme-cell:hover .theme-preview{transform:scale(1.08);}
+.theme-cell:active{filter:brightness(.85);}
+.theme-preview{width:50%;aspect-ratio:1.3;border-radius:4px;transition:transform .12s;}
+.theme-name{font-size:10px;letter-spacing:.22em;color:#fff;font-weight:700;
+  text-transform:uppercase;text-shadow:0 1px 4px rgba(0,0,0,.9);}
+.theme-cell.selected::after{content:'';position:absolute;inset:0;border:4px solid #fff;pointer-events:none;}
+
+/* ── Name entry ─────────────────────────────────────────────────────────────── */
+#name-view{background:var(--bg);align-items:center;padding:12px 0 0;transition:background .3s;}
+.view-title{font-family:'Rubik',sans-serif;font-weight:900;font-size:44px;color:var(--win);
+  letter-spacing:.04em;animation:glow 2s ease-in-out infinite alternate;}
+@keyframes glow{from{text-shadow:0 0 14px rgba(34,197,94,.4);}
+  to{text-shadow:0 0 40px rgba(34,197,94,.8),0 0 70px rgba(34,197,94,.3);}}
+.view-sub{font-size:11px;letter-spacing:.25em;color:var(--dim);text-transform:uppercase;margin-top:4px;}
+.name-box{width:400px;height:58px;background:var(--dark);border:2px solid var(--key-hi);
+  border-radius:6px;margin-top:10px;display:flex;align-items:center;justify-content:center;
+  font-family:'Rubik',sans-serif;font-weight:900;font-size:32px;color:var(--white);letter-spacing:.1em;}
+.cursor{display:inline-block;width:3px;height:34px;background:var(--white);
+  margin-left:3px;vertical-align:middle;animation:blink 1s step-end infinite;}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+.keyboard{margin-top:10px;width:480px;padding:0 2px;}
+.kb-row{display:flex;justify-content:center;gap:4px;margin-bottom:4px;}
+.key{width:44px;height:56px;border-radius:5px;border:none;background:var(--key);cursor:pointer;
+  font-family:'Space Mono',monospace;font-size:13px;font-weight:700;color:var(--white);
+  box-shadow:inset 0 2px 0 var(--key-hi),inset 0 -3px 0 var(--key-sh);transition:transform .06s;}
+.key:hover{background:#253347;transform:translateY(-1px);}
+.key:active{transform:translateY(2px);}
+.key.wide{flex:1;max-width:232px;}
+.key.done{background:var(--tile);box-shadow:inset 0 2px 0 var(--tile-hi),inset 0 -3px 0 var(--tile-sh);
+  transition:transform .06s,background .3s,box-shadow .3s;}
+.key.done:hover{filter:brightness(1.1);}
+.kb-hint{text-align:center;font-size:10px;color:#1e293b;margin-top:6px;letter-spacing:.15em;}
+
+/* ── High scores ────────────────────────────────────────────────────────────── */
+#scores-view{background:var(--bg);transition:background .3s;}
+.scores-title{font-family:'Rubik',sans-serif;font-weight:900;font-size:34px;color:var(--win);
+  text-align:center;padding:12px 0 0;letter-spacing:.06em;}
+.divider{height:2px;background:var(--key);margin:8px 0 0;}
+.scores-header{display:grid;grid-template-columns:40px 1fr 90px;padding:6px 16px;gap:8px;}
+.scores-header span{font-size:11px;letter-spacing:.2em;color:var(--dim);}
+.scores-list{flex:1;overflow:hidden;padding:0 0 8px;}
+.score-row{display:grid;grid-template-columns:40px 1fr 90px;padding:8px 16px;gap:8px;
+  align-items:center;border-bottom:1px solid var(--key);}
+.score-row.new-score{background:var(--new-row);}
+.score-row:last-child{border-bottom:none;}
+.rank{font-family:'Rubik',sans-serif;font-weight:900;font-size:18px;}
+.rank.gold{color:var(--gold)}.rank.silver{color:var(--silver)}.rank.bronze{color:var(--bronze)}.rank.other{color:var(--dim)}
+.score-name{font-size:15px;color:var(--white);letter-spacing:.08em;}
+.score-moves{font-family:'Rubik',sans-serif;font-weight:900;font-size:18px;text-align:right;}
+.score-moves.gold{color:var(--gold)}.score-moves.silver{color:var(--silver)}.score-moves.bronze{color:var(--bronze)}.score-moves.other{color:var(--white)}
+.no-scores{flex:1;display:flex;align-items:center;justify-content:center;color:var(--dim);
+  font-size:14px;letter-spacing:.2em;padding:60px 0;}
+.play-again-bar{height:64px;background:var(--hud);display:flex;align-items:center;
+  justify-content:center;flex-shrink:0;transition:background .3s;}
+.play-again-btn{background:var(--tile);border:none;border-radius:8px;color:var(--white);
+  font-family:'Rubik',sans-serif;font-weight:900;font-size:16px;letter-spacing:.1em;
+  padding:12px 48px;cursor:pointer;box-shadow:0 4px 0 var(--tile-sh),0 8px 24px rgba(0,0,0,.3);
+  transition:transform .1s,background .3s;}
+.play-again-btn:hover{transform:translateY(-2px);}
+.play-again-btn:active{transform:translateY(2px);}
+
+/* ── Stats bar ──────────────────────────────────────────────────────────────── */
+.stats{display:flex;gap:40px;align-items:center;}
+.stat{display:flex;flex-direction:column;align-items:center;gap:4px;}
+.stat-label{font-size:10px;letter-spacing:.2em;color:#334155;text-transform:uppercase;}
+.stat-value{font-family:'Rubik',sans-serif;font-weight:900;font-size:26px;color:#e2e8f0;
+  min-width:60px;text-align:center;}
+.new-btn{background:none;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#64748b;
+  padding:10px 20px;font-family:'Space Mono',monospace;font-size:11px;letter-spacing:.15em;
+  cursor:pointer;text-transform:uppercase;transition:all .2s;}
+.new-btn:hover{border-color:rgba(255,255,255,.28);color:#cbd5e1;background:rgba(255,255,255,.04);}
+.hint{font-size:10px;letter-spacing:.15em;color:#1e2535;text-transform:uppercase;}
+</style>
+</head>
+<body>
+<div class="scene">
+  <div class="top-label">Pimoroni Presto — 480 × 480</div>
+
+  <div class="device">
+    <div class="screen">
+
+      <!-- Game -->
+      <div id="game-view" class="view">
+        <div class="grid" id="grid"></div>
+        <div class="hud">
+          <span class="hud-moves" id="moveDisplay">MOVES: 0</span>
+          <button class="swatch-btn" id="swatchBtn">
+            <span class="swatch-dot" id="swatchDot"></span>THEME
+          </button>
+          <span class="hud-best" id="bestDisplay">BEST: —</span>
+        </div>
+        <div class="solve-overlay" id="solveOverlay">
+          <div class="solve-banner" id="solveBanner">SOLVING...</div>
+        </div>
+      </div>
+
+      <!-- Theme picker -->
+      <div id="theme-view" class="view hidden"></div>
+
+      <!-- Name entry -->
+      <div id="name-view" class="view hidden">
+        <div class="view-title">YOU WON!</div>
+        <div class="view-sub">Enter your name</div>
+        <div class="name-box"><span id="nameText"></span><span class="cursor"></span></div>
+        <div class="keyboard" id="keyboard"></div>
+        <div class="kb-hint">MAX 8 CHARACTERS — TYPE OR TAP</div>
+      </div>
+
+      <!-- High scores -->
+      <div id="scores-view" class="view hidden">
+        <div class="scores-title">HIGH SCORES</div>
+        <div class="divider"></div>
+        <div class="scores-header">
+          <span>RK</span><span>NAME</span><span style="text-align:right">MOVES</span>
+        </div>
+        <div class="divider"></div>
+        <div class="scores-list" id="scoresList"></div>
+        <div class="play-again-bar">
+          <button class="play-again-btn" id="playAgainBtn">PLAY AGAIN</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <span class="stat-label">Moves</span>
+      <span class="stat-value" id="statMoves">0</span>
+    </div>
+    <button class="new-btn" id="newGameBtn">New Game</button>
+    <div class="stat">
+      <span class="stat-label">Best</span>
+      <span class="stat-value" id="statBest">—</span>
+    </div>
+  </div>
+  <div class="hint">Hold MOVES label ~1.5s to autosolve</div>
+</div>
+
+<script>
+const THEMES=[
+  {name:'OCEAN',  bg:'#0d0d14',gb:'#0a0a12',t:'#2563eb',th:'#60a5fa',ts:'#1d4ed8',h:'#0f0f19',d:'#6482c8'},
+  {name:'EMBER',  bg:'#140a06',gb:'#0f0804',t:'#ea5809',th:'#fb923c',ts:'#b43705',h:'#160c06',d:'#c88260'},
+  {name:'FOREST', bg:'#061008',gb:'#040d06',t:'#16a34a',th:'#4ade80',ts:'#0f6432',h:'#071209',d:'#50b46e'},
+  {name:'CANDY',  bg:'#16081c',gb:'#120616',t:'#d946ef',th:'#e879f9',ts:'#9614a8',h:'#180a1e',d:'#be64d2'},
+  {name:'SLATE',  bg:'#0f141c',gb:'#0b1016',t:'#475569',th:'#94a3b8',ts:'#334155',h:'#121822',d:'#7890a5'},
+  {name:'SUNSET', bg:'#160a0e',gb:'#12080b',t:'#ef4444',th:'#fca5a5',ts:'#b41414',h:'#180c10',d:'#d27878'},
+  {name:'ARCTIC', bg:'#06121a',gb:'#04100e',t:'#06b6d4',th:'#67e8f9',ts:'#0e7490',h:'#07141e',d:'#50bedc'},
+  {name:'GOLD',   bg:'#140e04',gb:'#100b03',t:'#ca8a04',th:'#facc15',ts:'#9a6002',h:'#161005',d:'#d2a53c'},
+  {name:'MIDNGT', bg:'#08061a',gb:'#060412',t:'#6337f6',th:'#a78bfa',ts:'#431ec8',h:'#0a081a',d:'#8c6ee6'},
+];
+
+const SK='presto_scores',SETK='presto_settings';
+const GRID=4,MAX_SCORES=8,MAX_NAME=8,SHUFFLE_MOVES=80;
+const RANK_CLS=['gold','silver','bronze'];
+
+let board=[],moves=0,lastMoves=0,state='playing';
+let playerName='',scores,themeIdx,recordedSolution=[];
+let pressTimer=null;
+
+function loadScores(){try{return JSON.parse(localStorage.getItem(SK))||[];}catch{return[];}}
+function saveScores(s){try{localStorage.setItem(SK,JSON.stringify(s));}catch{}}
+function loadSettings(){try{return JSON.parse(localStorage.getItem(SETK))||{};}catch{return{};}}
+function saveSettings(s){try{localStorage.setItem(SETK,JSON.stringify(s));}catch{}}
+function insertScore(s,n,m){s.push({n:n.slice(0,MAX_NAME),m});s.sort((a,b)=>a.m-b.m);return s.slice(0,MAX_SCORES);}
+function bestScore(){return scores.length?scores[0].m:null;}
+
+function applyTheme(i){
+  themeIdx=i; const t=THEMES[i],r=document.documentElement.style;
+  r.setProperty('--bg',t.bg);r.setProperty('--grid-bg',t.gb);
+  r.setProperty('--tile',t.t);r.setProperty('--tile-hi',t.th);
+  r.setProperty('--tile-sh',t.ts);r.setProperty('--hud',t.h);r.setProperty('--dim',t.d);
+  const dot=document.getElementById('swatchDot');
+  if(dot){dot.style.background=t.t;}
+  saveSettings({theme:i});
+}
+
+function solvedBoard(){return[...Array(GRID*GRID-1)].map((_,i)=>i+1).concat([0]);}
+function isSolved(b){return b.every((v,i)=>v===(i===GRID*GRID-1?0:i+1));}
+function emptyIdx(b){return b.indexOf(0);}
+function neighbors(pos){
+  const n=[],r=pos>>2,c=pos&3;
+  if(c)n.push(pos-1);if(c<GRID-1)n.push(pos+1);
+  if(r)n.push(pos-GRID);if(r<GRID-1)n.push(pos+GRID);
+  return n;
+}
+
+function shuffleRecorded(b){
+  const forward=[];let prevEmpty=-1;
+  for(let i=0;i<SHUFFLE_MOVES;i++){
+    const e=emptyIdx(b);
+    let nb=neighbors(e);
+    if(prevEmpty!==-1){const f=nb.filter(x=>x!==prevEmpty);if(f.length)nb=f;}
+    const s=nb[Math.floor(Math.random()*nb.length)];
+    forward.push(b.slice());
+    [b[e],b[s]]=[b[s],b[e]];prevEmpty=e;
+  }
+  return forward.reverse();
+}
+
+function renderBoard(lastMoved=-1,won=false){
+  const g=document.getElementById('grid');g.innerHTML='';
+  board.forEach((val,i)=>{
+    const cell=document.createElement('div');cell.className='cell';
+    const tile=document.createElement('div');
+    const cls=['tile'];
+    if(!val)cls.push('empty');if(won&&val)cls.push('won');if(i===lastMoved)cls.push('pop');
+    tile.className=cls.join(' ');
+    if(val){tile.textContent=val;if(!won)tile.onclick=()=>tryMove(i);}
+    cell.appendChild(tile);g.appendChild(cell);
+  });
+  document.getElementById('moveDisplay').textContent=`MOVES: ${moves}`;
+  const b=bestScore();
+  document.getElementById('bestDisplay').textContent=b?`BEST: ${b}`:'BEST: —';
+  document.getElementById('statMoves').textContent=moves;
+  document.getElementById('statBest').textContent=b??'—';
+}
+
+function tryMove(pos){
+  if(state!=='playing')return;
+  const e=emptyIdx(board);
+  if(!neighbors(e).includes(pos))return;
+  [board[e],board[pos]]=[board[pos],board[e]];moves++;
+  if(isSolved(board)){lastMoves=moves;renderBoard(e,true);setTimeout(()=>showNameEntry(),500);}
+  else renderBoard(e);
+}
+
+async function runAutosolve(){
+  if(state!=='playing'||!recordedSolution.length)return;
+  state='solving';
+  const overlay=document.getElementById('solveOverlay');
+  overlay.classList.add('show');
+  await new Promise(r=>setTimeout(r,500));
+  overlay.classList.remove('show');
+  for(const step of recordedSolution){
+    board=step.slice();moves++;
+    renderBoard(-1,false);
+    await new Promise(r=>setTimeout(r,200));
+  }
+  lastMoves=moves;renderBoard(-1,true);
+  setTimeout(()=>showNameEntry(),600);
+}
+
+const moveEl=document.getElementById('moveDisplay');
+moveEl.addEventListener('mousedown',()=>{pressTimer=setTimeout(()=>{if(state==='playing')runAutosolve();},1500);});
+moveEl.addEventListener('touchstart',()=>{pressTimer=setTimeout(()=>{if(state==='playing')runAutosolve();},1500);},{passive:true});
+['mouseup','mouseleave','touchend','touchcancel'].forEach(ev=>moveEl.addEventListener(ev,()=>clearTimeout(pressTimer)));
+
+function buildThemePicker(){
+  const v=document.getElementById('theme-view');v.innerHTML='';
+  THEMES.forEach((t,i)=>{
+    const c=document.createElement('div');
+    c.className='theme-cell'+(i===themeIdx?' selected':'');
+    c.style.background=t.bg;
+    const p=document.createElement('div');p.className='theme-preview';
+    p.style.background=t.t;p.style.boxShadow=`inset 0 3px 0 ${t.th},inset 0 -3px 0 ${t.ts}`;
+    const l=document.createElement('div');l.className='theme-name';l.textContent=t.name;
+    c.appendChild(p);c.appendChild(l);c.onclick=()=>selectTheme(i);v.appendChild(c);
+  });
+}
+function selectTheme(i){applyTheme(i);state='playing';show('game-view');renderBoard();}
+
+const KB_ROWS=['QWERTYUIOP','ASDFGHJKL','ZXCVBNM'];
+function buildKeyboard(){
+  const kb=document.getElementById('keyboard');kb.innerHTML='';
+  KB_ROWS.forEach(row=>{
+    const d=document.createElement('div');d.className='kb-row';
+    [...row].forEach(ch=>{
+      const b=document.createElement('button');b.className='key';b.textContent=ch;
+      b.onclick=()=>pressKey(ch);d.appendChild(b);
+    });kb.appendChild(d);
+  });
+  const ar=document.createElement('div');ar.className='kb-row';
+  const dl=document.createElement('button');dl.className='key wide';dl.textContent='← DEL';dl.onclick=()=>pressKey('DEL');
+  const dn=document.createElement('button');dn.className='key wide done';dn.textContent='DONE';dn.onclick=()=>pressKey('DONE');
+  ar.append(dl,dn);kb.appendChild(ar);
+}
+function updateNameDisplay(){document.getElementById('nameText').textContent=playerName;}
+function pressKey(k){
+  if(k==='DEL'){playerName=playerName.slice(0,-1);}
+  else if(k==='DONE'){submitName();return;}
+  else if(playerName.length<MAX_NAME){playerName+=k;}
+  updateNameDisplay();
+}
+function submitName(){
+  const f=playerName.trim()||'ANON';
+  scores=insertScore(scores,f,lastMoves);saveScores(scores);showHighscores(lastMoves);
+}
+document.addEventListener('keydown',e=>{
+  if(state!=='enter_name')return;
+  if(e.key==='Backspace'){pressKey('DEL');return;}
+  if(e.key==='Enter'){pressKey('DONE');return;}
+  const ch=e.key.toUpperCase();if(/^[A-Z]$/.test(ch))pressKey(ch);
+});
+
+function renderHighscores(newMoves=null){
+  const list=document.getElementById('scoresList');list.innerHTML='';
+  if(!scores.length){
+    const el=document.createElement('div');el.className='no-scores';el.textContent='NO SCORES YET';
+    list.appendChild(el);return;
+  }
+  scores.forEach((s,i)=>{
+    const row=document.createElement('div');
+    row.className='score-row'+(s.m===newMoves?' new-score':'');
+    const rc=RANK_CLS[i]||'other';
+    row.innerHTML=`<span class="rank ${rc}">${i+1}</span><span class="score-name">${esc(s.n)}</span><span class="score-moves ${rc}">${s.m}</span>`;
+    list.appendChild(row);
+  });
+}
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+const VIEWS=['game-view','theme-view','name-view','scores-view'];
+function show(id){VIEWS.forEach(v=>document.getElementById(v).classList.toggle('hidden',v!==id));}
+function showNameEntry(){state='enter_name';playerName='';buildKeyboard();updateNameDisplay();show('name-view');}
+function showHighscores(nm=null){state='highscores';renderHighscores(nm);show('scores-view');}
+function newGame(){
+  board=solvedBoard();recordedSolution=shuffleRecorded(board);
+  moves=0;state='playing';show('game-view');renderBoard();
+}
+
+document.getElementById('swatchBtn').onclick=()=>{state='theme_pick';buildThemePicker();show('theme-view');};
+document.getElementById('playAgainBtn').onclick=newGame;
+document.getElementById('newGameBtn').onclick=newGame;
+
+scores=loadScores();themeIdx=loadSettings().theme||0;
+applyTheme(themeIdx);newGame();
+</script>
+</body>
+</html>
